@@ -42,6 +42,11 @@ import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { parseJsonWithRepair, parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
+import {
+	capturePinnedModel,
+	createPinnedJsonFetch,
+	createUnsupportedPinnedTransportError,
+} from "../utils/pinned-dispatch.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
@@ -52,7 +57,6 @@ import {
 	resolveTranscript,
 	type TranscriptContext,
 } from "../utils/transcript.ts";
-
 import {
 	getJsonSchemaToolParameters,
 	resolveJsonSchemaStrictSampling,
@@ -601,12 +605,16 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 		};
 
 		try {
+			const pinned = capturePinnedModel(options?.pinnedModel, model);
 			let client: Anthropic;
 			let isOAuth: boolean;
 			let usageModel = model;
 			let inputTransformations: BetaInputTransformation[] | undefined;
 
 			if (options?.client) {
+				if (pinned) {
+					throw createUnsupportedPinnedTransportError(model, "custom Anthropic client is not permitted");
+				}
 				client = options.client;
 				isOAuth = false;
 			} else {
@@ -625,15 +633,17 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 
 				const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
 				const cacheSessionId = cacheRetention === "none" ? undefined : options?.sessionId;
+				const effectiveFetch = pinned ? createPinnedJsonFetch(options?.fetch, pinned) : options?.fetch;
 
 				const created = createClient(
 					model,
 					apiKey,
 					options?.headers,
-					options?.fetch,
+					effectiveFetch,
 					copilotDynamicHeaders,
 					cacheSessionId,
 					federation,
+					Boolean(pinned),
 				);
 				client = created.client;
 				isOAuth = created.isOAuthToken;
@@ -1023,6 +1033,7 @@ function createClient(
 	dynamicHeaders?: Record<string, string>,
 	sessionId?: string,
 	federation?: AnthropicFederationConfig,
+	bypassFederationCache = false,
 ): { client: Anthropic; isOAuthToken: boolean } {
 	// Copilot: Bearer auth.
 	if (model.provider === "github-copilot") {
@@ -1086,6 +1097,18 @@ function createClient(
 		optionsHeaders,
 	);
 	if (federation) {
+		if (bypassFederationCache) {
+			const client = new PiAnthropic({
+				apiKey: null,
+				authToken: null,
+				config: federation,
+				baseURL: model.baseUrl,
+				dangerouslyAllowBrowser: true,
+				fetch,
+				defaultHeaders,
+			});
+			return { client, isOAuthToken: false };
+		}
 		const key = JSON.stringify([model.baseUrl, federation]);
 		if (federationClient?.key !== key || federationClient.fetch !== fetch) {
 			const client = new PiAnthropic({

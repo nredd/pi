@@ -8,6 +8,7 @@ import {
 	type Provider,
 	type RefreshModelsContext,
 } from "@earendil-works/pi-ai";
+import { delegateAuditedPinnedProvider } from "@earendil-works/pi-ai/utils/pinned-dispatch";
 import { VERSION } from "../config.ts";
 import { fetchWithRetry } from "../utils/management-http.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
@@ -136,7 +137,7 @@ export function withRemoteCatalog(
 ): Provider {
 	let dynamicModels: readonly AnyModel[] = [];
 
-	return {
+	const wrapped: Provider = {
 		...provider,
 		getModels: () =>
 			mergeModels(
@@ -210,6 +211,8 @@ export function withRemoteCatalog(
 			});
 		},
 	};
+	delegateAuditedPinnedProvider(wrapped, () => provider);
+	return wrapped;
 }
 
 /**
@@ -231,7 +234,7 @@ export function withPersonalizedCatalog(
 	const getAllModels = (): readonly AnyModel[] =>
 		(personalModels.length > 0 ? personalModels : builtinModels()).map(assessModel);
 
-	return {
+	const wrapped: Provider = {
 		...provider,
 		getModels: () => getAllModels().filter((model) => isModelType(model, "chat")),
 		getAllModels,
@@ -266,4 +269,6 @@ export function withPersonalizedCatalog(
 			});
 		},
 	};
+	delegateAuditedPinnedProvider(wrapped, () => provider);
+	return wrapped;
 }

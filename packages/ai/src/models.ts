@@ -20,6 +20,13 @@ import type {
 	ProviderAuth,
 } from "./auth/types.ts";
 import { calculateTokenCost, isPricingRetired } from "./catalog-pricing.ts";
+import {
+	capturePinnedModel,
+	createUnsupportedPinnedTransportError,
+	registerAuditedPinnedProvider,
+	resolveAuditedPinnedProviderTarget,
+	resolveAuditedPinnedStreamsTarget,
+} from "./utils/pinned-dispatch.ts";
 
 export { estimateTokenCost } from "./catalog-pricing.ts";
 
@@ -890,11 +897,23 @@ class ModelsImpl implements MutableModels {
 	): AssistantMessageEventStream {
 		const transcript = normalizeContext(context);
 		return lazyStream(model, async () => {
+			const pinned = capturePinnedModel(options?.pinnedModel, model);
 			const provider = this.requireChatProvider(model);
 			const { requestModel, requestOptions } = await this.applyAuth(
 				model,
 				options as ModelsApiStreamOptions<Api> | undefined,
 			);
+			if (pinned) {
+				capturePinnedModel(pinned, requestModel);
+				const target = resolveAuditedPinnedProviderTarget(provider, requestModel, "stream");
+				if (!target) {
+					throw createUnsupportedPinnedTransportError(requestModel);
+				}
+				return target.invoke(requestModel, transcript, {
+					...(requestOptions as ApiStreamOptions<TApi>),
+					pinnedModel: pinned,
+				});
+			}
 			return provider.stream(requestModel, transcript, requestOptions as ApiStreamOptions<TApi>);
 		});
 	}
@@ -910,8 +929,20 @@ class ModelsImpl implements MutableModels {
 	streamSimple(model: Model<Api>, context: Context, options?: ModelsSimpleStreamOptions): AssistantMessageEventStream {
 		const transcript = normalizeContext(context);
 		return lazyStream(model, async () => {
+			const pinned = capturePinnedModel(options?.pinnedModel, model);
 			const provider = this.requireChatProvider(model);
 			const { requestModel, requestOptions } = await this.applyAuth(model, options);
+			if (pinned) {
+				capturePinnedModel(pinned, requestModel);
+				const target = resolveAuditedPinnedProviderTarget(provider, requestModel, "streamSimple");
+				if (!target) {
+					throw createUnsupportedPinnedTransportError(requestModel);
+				}
+				return target.invoke(requestModel, transcript, {
+					...(requestOptions as SimpleStreamOptions),
+					pinnedModel: pinned,
+				});
+			}
 			return provider.streamSimple(requestModel, transcript, requestOptions as SimpleStreamOptions);
 		});
 	}
@@ -1186,6 +1217,10 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 			return implementation.classify(model, context, options);
 		};
 	}
+
+	registerAuditedPinnedProvider(provider, (model, mode) =>
+		resolveAuditedPinnedStreamsTarget(apiFor(model), model.api, mode),
+	);
 
 	return provider;
 }

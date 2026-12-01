@@ -23,6 +23,7 @@ import {
 	type Provider,
 	type ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
+import { delegateAuditedPinnedProvider } from "@earendil-works/pi-ai/utils/pinned-dispatch";
 import type { ExtensionContext } from "./extensions/types.ts";
 import type { ModelRegistry } from "./model-registry.ts";
 import type { SessionEntry } from "./session-manager.ts";
@@ -231,7 +232,7 @@ export function withVirtualModels(
 	const virtual = <TModel extends AnyModel>(models: readonly TModel[]) =>
 		models.filter((model) => isVirtualModel(model));
 	const { filterModels, filterAllModels } = provider;
-	return {
+	const wrapped: Provider = {
 		...provider,
 		getModels: () => [...physical(provider.getModels()), ...virtualModels],
 		getAllModels: () => [...physical(provider.getAllModels?.() ?? provider.getModels()), ...virtualModels],
@@ -247,4 +248,6 @@ export function withVirtualModels(
 		streamSimple: (model, context, options) =>
 			isVirtualModel(model) ? unroutedStream(model) : provider.streamSimple(model, context, options),
 	};
+	delegateAuditedPinnedProvider(wrapped, (model) => (isVirtualModel(model) ? undefined : provider));
+	return wrapped;
 }

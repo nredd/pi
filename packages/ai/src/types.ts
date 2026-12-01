@@ -153,6 +153,18 @@ export interface ProviderResponse {
 	headers: Record<string, string>;
 }
 
+/**
+ * Immutable physical model identity for opt-in pinned dispatch.
+ * When supplied on `StreamOptions.pinnedModel`, core dispatch admits only audited
+ * core transports, verifies the final outbound provider payload/URL/frame before
+ * sending, and fails closed on unaudited or custom transports.
+ */
+export interface PinnedPhysicalModel {
+	readonly provider: string;
+	readonly api: Api;
+	readonly id: string;
+}
+
 /** Authentication, HTTP transport, and lifecycle callbacks shared by provider requests. */
 export interface ProviderRequestOptions<TModel = Model<Api>> {
 	signal?: AbortSignal;
@@ -176,6 +188,13 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 * Return undefined to keep the payload unchanged.
 	 */
 	onPayload?: (payload: unknown, model: TModel) => unknown | undefined | Promise<unknown | undefined>;
+	/**
+	 * Opt-in core dispatch contract pinning the physical model identity for this request.
+	 * When set, core dispatch admits only audited core transports, protects the final
+	 * serialized outbound payload/URL/frame against model rewrites, and fails closed on
+	 * unaudited or custom transports.
+	 */
+	pinnedModel?: PinnedPhysicalModel;
 	/**
 	 * Optional callback invoked after an HTTP response is received.
 	 */

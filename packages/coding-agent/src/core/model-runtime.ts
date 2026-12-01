@@ -67,6 +67,14 @@ import {
 	classifierErrorResult,
 	imageErrorResult,
 } from "@earendil-works/pi-ai/utils/model-operations";
+import {
+	type AuditedPinnedDispatchTarget,
+	capturePinnedModel,
+	createUnsupportedPinnedTransportError,
+	normalizePinnedModel,
+	type PinnedDispatchMode,
+	resolveAuditedPinnedProviderTarget,
+} from "@earendil-works/pi-ai/utils/pinned-dispatch";
 import { getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
@@ -936,8 +944,15 @@ export class ModelRuntime implements Models {
 	>(
 		model: TModel,
 		options: TOptions | undefined,
-		send: (provider: Provider, model: TModel, options: ProviderRequestOptions<TModel>) => AssistantMessageEventStream,
+		mode: PinnedDispatchMode,
+		send: (
+			provider: Provider,
+			model: TModel,
+			options: ProviderRequestOptions<TModel>,
+			auditedTarget?: AuditedPinnedDispatchTarget,
+		) => AssistantMessageEventStream,
 	): Promise<AsyncIterable<AssistantMessageEvent> & { result(): Promise<AssistantMessage> }> {
+		const pinned = capturePinnedModel(options?.pinnedModel, model);
 		const attempt = async () => {
 			let status: number | undefined;
 			const onResponse: ProviderRequestOptions<TModel>["onResponse"] = async (response, responseModel) => {
@@ -950,7 +965,17 @@ export class ModelRuntime implements Models {
 			// work) must not dispatch once its transforms resume, recovery or not.
 			options?.signal?.throwIfAborted();
 			recheck?.();
-			const events = send(prepared.provider, prepared.model, prepared.options);
+			let auditedTarget: AuditedPinnedDispatchTarget | undefined;
+			let dispatchOptions = prepared.options;
+			if (pinned) {
+				capturePinnedModel(pinned, prepared.model);
+				auditedTarget = resolveAuditedPinnedProviderTarget(prepared.provider, prepared.model, mode);
+				if (!auditedTarget) {
+					throw createUnsupportedPinnedTransportError(prepared.model);
+				}
+				dispatchOptions = { ...prepared.options, pinnedModel: pinned };
+			}
+			const events = send(prepared.provider, prepared.model, dispatchOptions, auditedTarget);
 			return { events, authSource: prepared.authSource, apiKey: prepared.options.apiKey, status: () => status };
 		};
 		const first = await attempt();
@@ -1003,8 +1028,11 @@ export class ModelRuntime implements Models {
 			return this.dispatch(
 				model,
 				options as (StreamOptions & ModelsRequestTransforms & BeforeProviderRequestOptions) | undefined,
-				(provider, requestModel, requestOptions) =>
-					provider.stream(requestModel, transcript, requestOptions as ApiStreamOptions<TApi>),
+				"stream",
+				(provider, requestModel, requestOptions, auditedTarget) =>
+					auditedTarget
+						? auditedTarget.invoke(requestModel, transcript, requestOptions as ApiStreamOptions<TApi>)
+						: provider.stream(requestModel, transcript, requestOptions as ApiStreamOptions<TApi>),
 			);
 		});
 	}
@@ -1027,6 +1055,7 @@ export class ModelRuntime implements Models {
 			// Requests outside the agent loop are routed here. Callers sized them before routing, so
 			// cap the output budget to the routed model.
 			return lazyStream(model, async () => {
+				const pinned = normalizePinnedModel(options?.pinnedModel);
 				// Routing reads the route context, which must not predate a reload in progress.
 				// A refusal is left to the dispatch gate, after routing as before.
 				await options?.beforeProviderRequest?.().catch(() => undefined);
@@ -1043,13 +1072,25 @@ export class ModelRuntime implements Models {
 				// resolves its own, so they are not sent to the wrong vendor.
 				const { apiKey, headers, env, ...rest } = options ?? {};
 				const auth = route.model.provider === model.provider ? { apiKey, headers, env } : {};
-				return this.streamSimple(route.model, context, { ...rest, ...auth, maxTokens, reasoning });
+				return this.streamSimple(route.model, context, {
+					...rest,
+					...auth,
+					maxTokens,
+					reasoning,
+					...(pinned ? { pinnedModel: pinned } : {}),
+				});
 			});
 		}
 		return lazyStream(model, async () => {
 			assertChatModel(model);
-			return this.dispatch(model, options, (provider, requestModel, requestOptions) =>
-				provider.streamSimple(requestModel, transcript, requestOptions as SimpleStreamOptions),
+			return this.dispatch(
+				model,
+				options,
+				"streamSimple",
+				(provider, requestModel, requestOptions, auditedTarget) =>
+					auditedTarget
+						? auditedTarget.invoke(requestModel, transcript, requestOptions as SimpleStreamOptions)
+						: provider.streamSimple(requestModel, transcript, requestOptions as SimpleStreamOptions),
 			);
 		});
 	}

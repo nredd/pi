@@ -1,3 +1,5 @@
+import { findPinnedModelViolationError } from "./pinned-dispatch.ts";
+
 const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
 
 interface ProviderRetryOptions {
@@ -116,6 +118,8 @@ export async function retryProviderRequest<T>(
 			// Each retry is a fresh SDK request, so X-Stainless-Retry-Count remains zero.
 			return await request();
 		} catch (error) {
+			const pinnedViolation = findPinnedModelViolationError(error);
+			if (pinnedViolation) throw pinnedViolation;
 			if (options.signal?.aborted) throw createAbortError();
 			if (retriesRemaining <= 0 || !isProviderError(error) || !isRetryableProviderError(error)) throw error;
 			if (error.status !== undefined && options.noRetryStatuses?.includes(error.status)) throw error;

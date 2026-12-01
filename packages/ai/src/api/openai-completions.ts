@@ -41,6 +41,7 @@ import { shortHash } from "../utils/hash.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
+import { capturePinnedModel, createPinnedJsonFetch } from "../utils/pinned-dispatch.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
@@ -338,6 +339,8 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 		};
 
 		try {
+			const pinned = capturePinnedModel(options?.pinnedModel, model);
+			const effectiveFetch = pinned ? createPinnedJsonFetch(options?.fetch, pinned) : options?.fetch;
 			const apiKey = getClientApiKey(model.provider, options?.apiKey, options?.headers);
 			const compat = getCompat(model);
 			const grammarToolInputProperties = createGrammarToolInputProperties(
@@ -351,7 +354,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				normalizedContext,
 				apiKey,
 				options?.headers,
-				options?.fetch,
+				effectiveFetch,
 				cacheSessionId,
 				compat,
 			);

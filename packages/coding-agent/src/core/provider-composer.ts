@@ -27,6 +27,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import { classifierErrorResult, imageErrorResult } from "@earendil-works/pi-ai/utils/model-operations";
+import { delegateAuditedPinnedProvider } from "@earendil-works/pi-ai/utils/pinned-dispatch";
 import type { ModelConfig, ModelsJsonModel, ModelsJsonModelOverride, ModelsJsonProvider } from "./model-config.ts";
 import {
 	clearConfigValueCache,
@@ -720,6 +721,12 @@ export function composeModelProvider(
 			);
 		};
 	}
+
+	delegateAuditedPinnedProvider(provider, (model) => {
+		if (extension?.streamSimple && model.api === extension.api) return undefined;
+		if (base && supportsBaseApi(model)) return base;
+		return undefined;
+	});
 
 	return provider;
 }

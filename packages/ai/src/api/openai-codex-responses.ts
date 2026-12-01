@@ -12,6 +12,7 @@ import type {
 	Api,
 	AssistantMessage,
 	Model,
+	PinnedPhysicalModel,
 	ProviderEnv,
 	ProviderHeaders,
 	SimpleStreamOptions,
@@ -31,6 +32,12 @@ import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
+import {
+	capturePinnedModel,
+	createPinnedJsonFetch,
+	findPinnedModelViolationError,
+	verifySerializedJsonBodyModel,
+} from "../utils/pinned-dispatch.ts";
 import { getSystemMessageText } from "../utils/text.ts";
 import {
 	getDeclaredTools,
@@ -268,6 +275,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 		};
 
 		try {
+			const pinned = capturePinnedModel(options?.pinnedModel, model);
+			const capturedBaseUrl = model.baseUrl;
 			const apiKey = options?.apiKey;
 			if (!apiKey) {
 				throw new Error(`No API key for provider: ${model.provider}`);
@@ -312,7 +321,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					websocketStarted = false;
 					try {
 						await processWebSocketStream(
-							resolveCodexWebSocketUrl(model.baseUrl),
+							resolveCodexWebSocketUrl(capturedBaseUrl),
 							body,
 							websocketHeaders,
 							output,
@@ -331,6 +340,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							accountId,
 							grammarToolInputProperties,
 							options,
+							pinned,
 						);
 
 						if (options?.signal?.aborted) {
@@ -382,11 +392,21 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			// Compress the request body once for the SSE path. The Codex backend
 			// decodes Content-Encoding: zstd; the WebSocket transport above sends the
 			// uncompressed JSON frame, matching the official Codex client.
+			if (pinned) {
+				verifySerializedJsonBodyModel(bodyJson, pinned);
+			}
 			const compressedBody = compressRequestBodyZstd(bodyJson);
 			if (compressedBody) {
 				sseHeaders.set("content-encoding", "zstd");
 			}
 			const sseBody: Uint8Array<ArrayBuffer> | string = compressedBody ?? bodyJson;
+			const sseFetch = pinned
+				? createPinnedJsonFetch(
+						options?.fetch,
+						pinned,
+						compressedBody ? { verifiedCompressedBody: compressedBody } : undefined,
+					)
+				: (options?.fetch ?? globalThis.fetch);
 
 			// Fetch with retry logic for rate limits and transient errors
 			let response: Response | undefined;
@@ -403,7 +423,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						httpTimeoutMs !== undefined && httpTimeoutMs > 0 ? AbortSignal.timeout(httpTimeoutMs) : undefined;
 					const combinedSignal = combineAbortSignals([options?.signal, headerTimeoutSignal]);
 					try {
-						response = await (options?.fetch ?? globalThis.fetch)(resolveCodexUrl(model.baseUrl), {
+						response = await sseFetch(resolveCodexUrl(capturedBaseUrl), {
 							method: "POST",
 							headers: sseHeaders,
 							body: sseBody,
@@ -456,6 +476,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					if (
 						attempt < maxRetries &&
 						!(lastError instanceof RetryDelayExceededError) &&
+						!findPinnedModelViolationError(lastError) &&
 						!lastError.message.includes("usage limit")
 					) {
 						const delayMs = BASE_DELAY_MS * 2 ** attempt;
@@ -721,7 +742,8 @@ function isCodexNonTransportError(error: unknown): boolean {
 	return (
 		error instanceof CodexApiError ||
 		error instanceof CodexProtocolError ||
-		error instanceof ProviderStreamEventCallbackError
+		error instanceof ProviderStreamEventCallbackError ||
+		findPinnedModelViolationError(error) !== undefined
 	);
 }
 
@@ -1510,6 +1532,7 @@ async function processWebSocketStream(
 	accountId: string,
 	grammarToolInputProperties: ReadonlyMap<string, string>,
 	options?: OpenAICodexResponsesOptions,
+	pinned?: PinnedPhysicalModel,
 ): Promise<void> {
 	const { socket, entry, reused, release } = await acquireWebSocket(
 		url,
@@ -1545,7 +1568,11 @@ async function processWebSocketStream(
 		}
 	}
 	try {
-		socket.send(JSON.stringify({ type: "response.create", ...requestBody }));
+		const frameJson = JSON.stringify({ type: "response.create", ...requestBody });
+		if (pinned) {
+			verifySerializedJsonBodyModel(frameJson, pinned, { expectedType: "response.create" });
+		}
+		socket.send(frameJson);
 		await processResponsesStream(
 			startWebSocketOutputOnFirstEvent(
 				mapCodexEvents(

@@ -53,6 +53,7 @@ export function getPromptCacheTtlMs(model: Model<Api>, options: SimpleStreamOpti
  * and the model could still think for thousands of tokens.
  */
 export function isReplayable(model: Model<Api>, options: SimpleStreamOptions | undefined): boolean {
+	if (options?.pinnedModel !== undefined) return false;
 	if (!options?.reasoning || model.api !== "anthropic-messages") return true;
 	return (model as Model<"anthropic-messages">).compat?.forceAdaptiveThinking === true;
 }

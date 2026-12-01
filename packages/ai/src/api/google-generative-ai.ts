@@ -9,6 +9,7 @@ import type {
 	Api,
 	AssistantMessage,
 	Model,
+	PinnedPhysicalModel,
 	ProviderHeaders,
 	SimpleStreamOptions,
 	StreamFunction,
@@ -23,6 +24,13 @@ import { formatProviderError, normalizeProviderError } from "../utils/error-body
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
+import {
+	capturePinnedModel,
+	createUnsupportedPinnedTransportError,
+	normalizeGoogleGenerativeAIModelPath,
+	PinnedModelViolationError,
+	verifyGoogleGenerativeAIOutboundRequest,
+} from "../utils/pinned-dispatch.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { getSystemMessageText } from "../utils/text.ts";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.ts";
@@ -84,6 +92,7 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 		};
 
 		try {
+			const pinned = capturePinnedModel(options?.pinnedModel, model);
 			if (options?.fetch && options.fetch !== globalThis.fetch) {
 				throw new Error("Custom fetch is not supported by the Google Generative AI adapter");
 			}
@@ -92,6 +101,9 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 				throw new Error(`No API key for provider: ${model.provider}`);
 			}
 			const client = createClient(model, apiKey, options?.headers);
+			if (pinned) {
+				installPinnedGoogleApiCallGuard(client, model, pinned);
+			}
 			let params = buildParams(model, normalizedContext, options);
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {
@@ -364,6 +376,56 @@ function createClient(
 		apiKey,
 		httpOptions: Object.keys(httpOptions).length > 0 ? httpOptions : undefined,
 	});
+}
+
+function installPinnedGoogleApiCallGuard(
+	client: GoogleGenAI,
+	model: Model<"google-generative-ai">,
+	pinned: PinnedPhysicalModel,
+): void {
+	const apiClient = (
+		client as unknown as {
+			apiClient?: {
+				getRequestUrl?: () => string;
+				apiCall?: (
+					url: string,
+					requestInit: RequestInit,
+					retryOptions?: unknown,
+					timeout?: number,
+					abortSignal?: AbortSignal,
+				) => Promise<Response>;
+			};
+		}
+	).apiClient;
+	if (!apiClient || typeof apiClient.getRequestUrl !== "function" || typeof apiClient.apiCall !== "function") {
+		throw createUnsupportedPinnedTransportError(
+			model,
+			"Google GenAI client does not expose apiClient.apiCall send boundary",
+		);
+	}
+	const baseRequestUrl = apiClient.getRequestUrl().replace(/\/$/, "");
+	const expectedUrl = new URL(
+		`${baseRequestUrl}/${normalizeGoogleGenerativeAIModelPath(pinned.id)}:streamGenerateContent`,
+	);
+	const originalApiCall = apiClient.apiCall.bind(apiClient);
+	apiClient.apiCall = async (url, requestInit, retryOptions, timeout, abortSignal) => {
+		verifyGoogleGenerativeAIOutboundRequest(url, requestInit?.body, expectedUrl.origin, expectedUrl.pathname, pinned);
+		const response = await originalApiCall(
+			url,
+			{ ...requestInit, redirect: "error" },
+			retryOptions,
+			timeout,
+			abortSignal,
+		);
+		if (response.status >= 300 && response.status < 400) {
+			throw new PinnedModelViolationError(
+				"redirect_blocked",
+				`Refused HTTP redirect (${response.status}) on pinned request for ${pinned.provider}/${pinned.id}`,
+				{ expected: pinned, actual: String(response.status) },
+			);
+		}
+		return response;
+	};
 }
 
 function buildParams(

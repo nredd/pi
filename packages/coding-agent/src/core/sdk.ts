@@ -425,7 +425,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// the current transcript still extends the request's prefix. Agent state may
 			// shallow-copy the messages array or refresh the model object without changing
 			// the provider request, so top-level object identity is not a valid cache key.
-			if (options?.sessionId === sessionManager.getSessionId()) {
+			if (options?.sessionId === sessionManager.getSessionId() && requestOptions.pinnedModel === undefined) {
 				// The turn's request gate is bound to the runner that prepared it, which reload()
 				// retires. Warming outlives reloads, so it keeps only the session's persistent gate.
 				const warmOptions = { ...requestOptions, beforeProviderRequest: agent.beforeProviderRequest };
